@@ -32,7 +32,10 @@ struct EC2DockApp: App {
                 .environment(terminals)
                 .environment(connections)
                 .frame(minWidth: 1000, minHeight: 600)
-                .background(MainWindowAccessor { terminals.mainWindow = $0 })
+                .background(MainWindowAccessor { window in
+                    terminals.mainWindow = window
+                    if let window { appDelegate.adoptMainWindow(window) }
+                })
                 .modifier(TerminalAppearanceSync(state: state, terminals: terminals))
                 .onAppear {
                     appDelegate.terminals = terminals
@@ -62,8 +65,25 @@ struct EC2DockApp: App {
 }
 
 /// 연결 중인 세션이 있으면 앱 종료(⌘Q) 전에 확인한다.
+/// 메인 창은 닫으면 숨기고, Dock 아이콘을 누르면 다시 보여준다.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var terminals: TerminalSessionStore?
+    private weak var mainWindow: NSWindow?
+    private let closeInterceptor = MainWindowCloseInterceptor()
+
+    /// 창은 하나만 쓰고 "새 창" 메뉴를 없앴기 때문에, 창을 실제로 닫으면 Dock 아이콘을 눌러도 다시 열 수 없다.
+    /// 그래서 닫기(빨간 버튼·메뉴의 닫기)를 숨기기로 바꾼다. 열려 있던 터미널 세션과 화면도 그대로 남는다.
+    func adoptMainWindow(_ window: NSWindow) {
+        mainWindow = window
+        closeInterceptor.install(on: window)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !flag, let window = mainWindow else { return true }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return false
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let count = terminals?.runningSessionCount, count > 0 else { return .terminateNow }
@@ -200,5 +220,31 @@ private struct TerminalCommands: Commands {
 
     private var hasSplitPanes: Bool {
         (terminals.activeTab?.root.paneIDs.count ?? 0) > 1
+    }
+}
+
+/// 메인 창의 닫기를 가로채 숨긴다. SwiftUI가 둔 창 delegate는 그대로 두고 나머지 메시지는 넘긴다.
+/// SwiftUI가 delegate를 다시 설정할 수 있어, 창이 갱신될 때마다 다시 확인한다.
+final class MainWindowCloseInterceptor: NSObject, NSWindowDelegate {
+    private weak var original: NSWindowDelegate?
+
+    func install(on window: NSWindow) {
+        guard window.delegate !== self else { return }
+        original = window.delegate
+        window.delegate = self
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if original?.windowShouldClose?(sender) == false { return false }
+        sender.orderOut(nil)
+        return false
+    }
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+    }
+
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
     }
 }
