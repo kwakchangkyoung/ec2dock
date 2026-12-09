@@ -58,6 +58,9 @@ public final class AppState {
     public private(set) var syncConflicts: [SyncConflict] = []
     /// 사용자가 삭제한 서버 (복원할 수 있다)
     public private(set) var deletedProfiles: [ProfileTombstone] = []
+    /// 서버 모음 (iCloud로 동기화)
+    public private(set) var collections: [ServerCollection] = []
+    public private(set) var deletedCollections: [CollectionTombstone] = []
     /// 마지막으로 iCloud와 맞춘 프로필 (3-way 병합 기준)
     private var syncBase: [ServerProfile] = []
     private var syncVersionResolutions: [ServerProfile] = []
@@ -138,13 +141,15 @@ public final class AppState {
         state.accountProfiles = load([String: String].self, .accountProfiles) ?? [:]
         state.accountNames = load([String: String].self, .accountNames) ?? [:]
         state.deletedProfiles = load([ProfileTombstone].self, .deletedProfiles) ?? []
+        state.collections = load([ServerCollection].self, .collections) ?? []
+        state.deletedCollections = load([CollectionTombstone].self, .deletedCollections) ?? []
         state.persistenceErrors = loadErrors
         return state
     }
 
     /// 샘플 데이터와 Mock 서비스로 구성한 상태 (Phase 1 기본값)
     public static func sample() -> AppState {
-        AppState(
+        let state = AppState(
             profiles: SampleData.profiles(includeManual: true),
             cachedInstances: SampleData.cachedInstances(),
             preferences: SampleData.preferences,
@@ -157,6 +162,12 @@ public final class AppState {
             syncService: MockSyncService(),
             sftpClientFactory: { _ in MockSFTPClient(latency: .milliseconds(300)) }
         )
+        // 서버 모음 예시: 운영 서버 두 대를 한 업체로 묶는다.
+        if let collection = state.createCollection(name: "A업체", symbolName: "building.2") {
+            let members = state.profiles.filter(\.isProduction).prefix(2).map(\.id)
+            state.setMembership(profileIDs: Array(members), collectionID: collection.id, isMember: true)
+        }
+        return state
     }
 
     // MARK: - 조회
@@ -448,6 +459,73 @@ public final class AppState {
         }
     }
 
+    // MARK: - 서버 모음
+
+    /// 서버가 속한 모음 (삭제된 모음 ID는 건너뛴다)
+    public func collections(of profile: ServerProfile) -> [ServerCollection] {
+        collections.filter { profile.collectionIDs.contains($0.id) }
+    }
+
+    public func serverCount(in collectionID: String) -> Int {
+        profiles.filter { $0.collectionIDs.contains(collectionID) }.count
+    }
+
+    /// 새 모음을 만든다. 이름이 비었거나 너무 길면 nil.
+    @discardableResult
+    public func createCollection(name: String, symbolName: String) -> ServerCollection? {
+        guard let name = ServerCollection.validatedName(name) else { return nil }
+        let symbol = ServerCollection.symbolChoices.contains(symbolName) ? symbolName : ServerCollection.defaultSymbol
+        let collection = ServerCollection(name: name, symbolName: symbol, createdAt: now(), updatedAt: now())
+        collections.append(collection)
+        persist(collections, to: .collections)
+        return collection
+    }
+
+    /// 이름·아이콘을 바꾼다. 이름이 비었거나 너무 길면 바꾸지 않고 false.
+    @discardableResult
+    public func updateCollection(id: String, name: String, symbolName: String) -> Bool {
+        guard let index = collections.firstIndex(where: { $0.id == id }),
+              let name = ServerCollection.validatedName(name) else { return false }
+        let symbol = ServerCollection.symbolChoices.contains(symbolName) ? symbolName : collections[index].symbolName
+        guard collections[index].name != name || collections[index].symbolName != symbol else { return true }
+        collections[index].name = name
+        collections[index].symbolName = symbol
+        collections[index].updatedAt = now()
+        persist(collections, to: .collections)
+        return true
+    }
+
+    /// 모음을 지운다. 서버는 지우지 않는다.
+    /// 서버 프로필에 남은 소속 ID는 건드리지 않는다: 여러 서버를 한꺼번에 수정하면
+    /// 다른 Mac에서 같은 서버를 수정한 경우 동기화 충돌이 생기기 때문이다. 표시할 때 없는 모음은 건너뛴다.
+    public func deleteCollection(id: String) {
+        guard let index = collections.firstIndex(where: { $0.id == id }) else { return }
+        let removed = collections.remove(at: index)
+        deletedCollections.removeAll { $0.id == id }
+        // 시계가 어긋나도 삭제가 마지막 수정보다 나중으로 기록되게 한다.
+        deletedCollections.append(CollectionTombstone(id: id, deletedAt: max(now(), removed.updatedAt)))
+        persist(collections, to: .collections)
+        persist(deletedCollections, to: .deletedCollections)
+    }
+
+    /// 서버들을 모음에 넣거나 뺀다. 이미 그 상태인 서버는 수정하지 않는다.
+    public func setMembership(profileIDs: [String], collectionID: String, isMember: Bool) {
+        guard collections.contains(where: { $0.id == collectionID }) else { return }
+        var changed = false
+        for index in profiles.indices where profileIDs.contains(profiles[index].id) {
+            let contains = profiles[index].collectionIDs.contains(collectionID)
+            guard contains != isMember else { continue }
+            if isMember {
+                profiles[index].collectionIDs = (profiles[index].collectionIDs + [collectionID]).sorted()
+            } else {
+                profiles[index].collectionIDs.removeAll { $0 == collectionID }
+            }
+            profiles[index].updatedAt = now()
+            changed = true
+        }
+        if changed { persist(profiles, to: .profiles) }
+    }
+
     // MARK: - 사용자 설정
 
     public func toggleFavorite(id: String) {
@@ -593,7 +671,14 @@ public final class AppState {
         // 기준(base)은 바꾸지 않아야 아래 병합에서 iCloud로 올라간다.
         var working = profiles
         var workingDeleted = deletedProfiles
+        var workingCollections = collections
+        var workingDeletedCollections = deletedCollections
         for version in snapshot.conflictVersions {
+            let collectionResult = CollectionSyncMerger.merge(
+                local: workingCollections, remote: version.collections,
+                localDeleted: workingDeletedCollections, remoteDeleted: version.deletedCollections)
+            workingCollections = collectionResult.collections
+            workingDeletedCollections = collectionResult.deleted
             let resolvedProfiles = version.profiles.map { remote in
                 if syncVersionResolutions.contains(where: { $0.hasSameContent(as: remote) }),
                    let local = working.first(where: { $0.id == remote.id }) {
@@ -614,6 +699,11 @@ public final class AppState {
         let result = ProfileSyncMerger.merge(local: working, remote: remoteProfiles, base: syncBase,
                                              localDeleted: workingDeleted, remoteDeleted: remoteDeleted)
         result.conflicts.forEach { conflicts[$0.id] = $0 }
+        let remoteCollections = snapshot.document?.collections ?? []
+        let remoteDeletedCollections = snapshot.document?.deletedCollections ?? []
+        let collectionResult = CollectionSyncMerger.merge(
+            local: workingCollections, remote: remoteCollections,
+            localDeleted: workingDeletedCollections, remoteDeleted: remoteDeletedCollections)
 
         // 충돌 파일은 모든 선택이 끝날 때까지 원본과 비교 기준을 그대로 보존한다.
         if !snapshot.conflictVersions.isEmpty && !conflicts.isEmpty {
@@ -628,12 +718,22 @@ public final class AppState {
         if result.deleted != deletedProfiles {
             deletedProfiles = result.deleted
         }
-        guard persist(profiles, to: .profiles), persist(deletedProfiles, to: .deletedProfiles) else {
+        if collectionResult.collections != collections {
+            collections = collectionResult.collections
+        }
+        if collectionResult.deleted != deletedCollections {
+            deletedCollections = collectionResult.deleted
+        }
+        guard persist(profiles, to: .profiles), persist(deletedProfiles, to: .deletedProfiles),
+              persist(collections, to: .collections), persist(deletedCollections, to: .deletedCollections) else {
             throw SyncError.fileAccess("로컬 프로필을 저장하지 못했습니다.")
         }
         if snapshot.document == nil || result.remote != remoteProfiles || result.deleted != remoteDeleted
+            || collectionResult.collections != remoteCollections || collectionResult.deleted != remoteDeletedCollections
             || !snapshot.conflictVersions.isEmpty {
-            try await syncService.save(SyncedProfilesDocument(profiles: result.remote, deletedProfiles: result.deleted),
+            try await syncService.save(SyncedProfilesDocument(profiles: result.remote, deletedProfiles: result.deleted,
+                                                              collections: collectionResult.collections,
+                                                              deletedCollections: collectionResult.deleted),
                                        replacing: snapshot.document,
                                        resolvingConflictVersions: snapshot.conflictVersions)
         }

@@ -57,6 +57,12 @@ struct ServerRowView: View {
                     Text(item.profile.connectionType.displayName)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                    ForEach(state.collections(of: item.profile)) { collection in
+                        Label(collection.name, systemImage: collection.symbolName)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }

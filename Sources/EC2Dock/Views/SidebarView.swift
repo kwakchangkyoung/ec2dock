@@ -8,6 +8,9 @@ struct SidebarView: View {
     @ViewState private var showsAddManualServer = false
     @ViewState private var renamingAccount: AccountSummary?
     @ViewState private var renameText = ""
+    /// 모음 만들기 또는 편집 시트
+    @ViewState private var collectionEditor: CollectionEditorTarget?
+    @ViewState private var deletingCollection: ServerCollection?
 
     /// 표시 이름이 겹치는 계정 (계정 ID 끝자리로 구분한다)
     private var duplicatedAliases: Set<String> {
@@ -36,6 +39,44 @@ struct SidebarView: View {
                 if state.profiles.contains(where: \.isManual) {
                     Label("직접 추가한 서버", systemImage: "desktopcomputer")
                         .tag(SidebarItem.servers(.manual))
+                }
+            }
+
+            Section {
+                HStack {
+                    Text("모음")
+                        .font(.subheadline)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        collectionEditor = CollectionEditorTarget(collection: nil)
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("새 모음 (예: 업체별로 서버 묶기)")
+                    .accessibilityLabel("새 모음")
+                }
+                .selectionDisabled()
+
+                ForEach(state.collections) { collection in
+                    Label {
+                        HStack {
+                            Text(collection.name)
+                            Spacer()
+                            Text("\(state.serverCount(in: collection.id))")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    } icon: {
+                        Image(systemName: collection.symbolName)
+                    }
+                    .tag(SidebarItem.servers(.collection(collection.id)))
+                    .contextMenu {
+                        Button("이름·아이콘 변경…") { collectionEditor = CollectionEditorTarget(collection: collection) }
+                        Button("모음 삭제…", role: .destructive) { deletingCollection = collection }
+                    }
                 }
             }
 
@@ -112,6 +153,20 @@ struct SidebarView: View {
         .sheet(isPresented: $showsAddManualServer) {
             AddManualServerView()
         }
+        .sheet(item: $collectionEditor) { target in
+            CollectionEditorView(editing: target.collection)
+        }
+        .alert("모음을 삭제할까요?",
+               isPresented: Binding(get: { deletingCollection != nil }, set: { if !$0 { deletingCollection = nil } }),
+               presenting: deletingCollection) { collection in
+            Button("삭제", role: .destructive) {
+                if selection == .servers(.collection(collection.id)) { selection = .servers(.all) }
+                state.deleteCollection(id: collection.id)
+            }
+            Button("취소", role: .cancel) {}
+        } message: { collection in
+            Text("'\(collection.name)' 모음을 삭제합니다. 모음 안의 서버는 삭제되지 않습니다. iCloud 동기화가 켜져 있으면 다른 Mac에서도 삭제됩니다.")
+        }
         .alert("계정 이름 변경",
                isPresented: Binding(get: { renamingAccount != nil }, set: { if !$0 { renamingAccount = nil } }),
                presenting: renamingAccount) { account in
@@ -133,4 +188,10 @@ struct SidebarView: View {
             .help("설정 (⌘,)")
         }
     }
+}
+
+/// 모음 시트 대상: 새로 만들기(nil) 또는 편집할 모음
+private struct CollectionEditorTarget: Identifiable {
+    let id = UUID()
+    let collection: ServerCollection?
 }

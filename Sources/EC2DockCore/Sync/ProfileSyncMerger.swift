@@ -18,6 +18,9 @@ extension ServerProfile {
 
 /// 이 Mac과 iCloud에서 같은 서버를 서로 다르게 수정한 경우
 public struct SyncConflict: Identifiable, Equatable, Sendable {
+    /// 차이 항목 중 서버 모음 (값은 쉼표로 구분한 모음 ID)
+    public static let collectionLabel = "모음"
+
     public struct FieldDifference: Equatable, Sendable {
         public let label: String
         public let local: String
@@ -46,6 +49,8 @@ public struct SyncConflict: Identifiable, Equatable, Sendable {
             if local.isManual || remote.isManual {
                 fields.append(("호스트", profile.host ?? "-"))
             }
+            // 모음 ID 목록. 화면에서는 `SyncConflict.collectionLabel`로 이름을 보여준다.
+            fields.append((Self.collectionLabel, profile.collectionIDs.sorted().joined(separator: ",")))
             return fields
         }
         return zip(describe(local), describe(remote)).compactMap { lhs, rhs in

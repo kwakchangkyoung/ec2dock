@@ -244,6 +244,8 @@ struct ServerDetailView: View {
             }
             LabeledContent("환경", value: profile.environment.isEmpty ? "-" : profile.environment)
             LabeledContent("그룹", value: profile.groupName.isEmpty ? "-" : profile.groupName)
+            let collectionNames = state.collections(of: profile).map(\.name).joined(separator: ", ")
+            LabeledContent("모음", value: collectionNames.isEmpty ? "-" : collectionNames)
             LabeledContent("접속 방식", value: profile.connectionType.displayName)
             if profile.connectionType != .ssm {
                 LabeledContent("SSH 사용자", value: profile.sshUsername)

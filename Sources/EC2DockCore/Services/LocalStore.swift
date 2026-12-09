@@ -16,6 +16,9 @@ public enum LocalStoreFile: String, CaseIterable, Sendable {
     case accountNames = "AccountNames.json"
     /// 사용자가 삭제한 서버 프로필 (새로고침으로 되살리지 않고, 동기화로 다른 Mac에도 전파)
     case deletedProfiles = "DeletedProfiles.json"
+    /// 서버 모음 정의와 삭제 기록 (iCloud로 동기화)
+    case collections = "ServerCollections.json"
+    case deletedCollections = "DeletedCollections.json"
 }
 
 public protocol LocalStore: Sendable {

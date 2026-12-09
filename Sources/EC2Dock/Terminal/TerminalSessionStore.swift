@@ -218,6 +218,16 @@ final class TerminalSessionStore {
         activeTabID = tab.id
     }
 
+    /// 여러 세션을 한 탭에 바둑판으로 나눠 연다. 첫 칸에 포커스를 준다.
+    func openGrid(_ sessions: [EmbeddedTerminalSession]) {
+        guard let root = PaneNode.grid(sessions.map(\.id)), let first = sessions.first else { return }
+        sessions.forEach(addController)
+        var tab = TerminalTabLayout(firstPane: first.id)
+        tab.root = root
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     /// 서버 파일 탭을 연다. 같은 서버의 파일 탭이 있으면 그 탭을 보여준다.
     func openFiles(_ model: FileBrowserModel) {
         if let existing = fileTabID(for: model.profileID) {
@@ -289,6 +299,7 @@ final class TerminalSessionStore {
     /// 닫은 탭이 보이던 탭이면 이웃 탭(없으면 "서버 정보")으로 옮긴다.
     private func removeTab(at index: Int) {
         let removed = tabs.remove(at: index)
+        broadcastingTabIDs.remove(removed.id)
         guard activeTabID == removed.id else { return }
         activeTabID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
     }
@@ -296,7 +307,41 @@ final class TerminalSessionStore {
     private func addController(for session: EmbeddedTerminalSession) {
         let controller = TerminalSessionController(session: session, appearance: appearance)
         controller.onExit = { [weak self] id, exitCode in self?.handleExit(id: id, exitCode: exitCode) }
+        let paneID = session.id
+        controller.onUserInput = { [weak self] data in self?.broadcastInput(from: paneID, data) }
         controllers[session.id] = controller
+    }
+
+    // MARK: 동시 입력
+
+    /// 모든 칸에 같은 입력을 보내는 탭
+    private(set) var broadcastingTabIDs: Set<UUID> = []
+
+    /// 지금 탭이 분할된 터미널이라 동시 입력을 켤 수 있는지
+    var canBroadcast: Bool {
+        guard let tab = activeTerminalTab else { return false }
+        return tab.root.paneIDs.count > 1
+    }
+
+    func isBroadcasting(tabID: UUID) -> Bool {
+        broadcastingTabIDs.contains(tabID)
+    }
+
+    /// 지금 탭의 동시 입력을 켜고 끈다.
+    func toggleBroadcast() {
+        guard let tab = activeTerminalTab else { return }
+        if broadcastingTabIDs.remove(tab.id) == nil, canBroadcast {
+            broadcastingTabIDs.insert(tab.id)
+        }
+    }
+
+    /// 한 칸에서 사용자가 입력한 내용(키, 붙여넣기)을 같은 탭의 다른 칸에도 보낸다.
+    /// 그 칸 자체에는 이미 보냈으므로 나머지 칸에만 보낸다. 끝난 세션은 건너뛴다.
+    private func broadcastInput(from paneID: UUID, _ data: ArraySlice<UInt8>) {
+        guard let tab = tabs.first(where: { $0.contains(paneID) }), broadcastingTabIDs.contains(tab.id) else { return }
+        for other in tab.root.paneIDs where other != paneID {
+            controllers[other]?.sendToProcess(data)
+        }
     }
 
     // MARK: 포커스·이동 (단축키)
@@ -425,13 +470,17 @@ final class TerminalSessionController: Identifiable {
     @ObservationIgnored private var hasStarted = false
     /// 프로세스가 끝나면 알린다. 종료 코드는 일반 종료면 0~255, 시그널로 끝나면 nil.
     @ObservationIgnored var onExit: ((UUID, Int32?) -> Void)?
+    /// 사용자가 이 칸에 입력한 내용 (동시 입력에 쓴다)
+    @ObservationIgnored var onUserInput: ((ArraySlice<UInt8>) -> Void)? {
+        didSet { (terminalView as? InputReportingTerminalView)?.onUserInput = onUserInput }
+    }
 
     nonisolated var id: UUID { session.id }
     var isRunning: Bool { status == .running }
 
     init(session: EmbeddedTerminalSession, appearance: TerminalAppearance = .standard) {
         self.session = session
-        terminalView = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        terminalView = InputReportingTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         apply(appearance)
 
         let delegate = ProcessDelegate { [weak self] rawStatus in
@@ -515,6 +564,12 @@ final class TerminalSessionController: Identifiable {
         if isRunning && hasStarted { terminalView.terminate() }
     }
 
+    /// 다른 칸의 동시 입력을 이 세션 프로세스에 그대로 보낸다 (이 칸 화면을 거치지 않는다).
+    func sendToProcess(_ data: ArraySlice<UInt8>) {
+        guard isRunning, hasStarted else { return }
+        terminalView.process.send(data: data)
+    }
+
     /// 터미널 기본값에 ssh-agent 소켓과 PATH만 더한다. 자격 증명 값은 넘기지 않는다.
     private static func environment() -> [String] {
         var variables = Terminal.getEnvironmentVariables(termName: "xterm-256color")
@@ -559,5 +614,24 @@ struct TerminalAppearance: Equatable {
         return dark
             ? (NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.14, alpha: 1), NSColor(calibratedWhite: 0.9, alpha: 1))
             : (NSColor(calibratedRed: 0.98, green: 0.98, blue: 0.97, alpha: 1), NSColor(calibratedWhite: 0.13, alpha: 1))
+    }
+}
+
+/// 사용자 입력(키·붙여넣기)만 따로 알려 주는 터미널 뷰.
+/// SwiftTerm은 터미널이 서버 질의(커서 위치, 장치 속성 등)에 자동으로 보내는 응답도 같은 통로로 보낸다.
+/// 그 응답까지 다른 칸에 복제하면 다른 셸에 엉뚱한 입력이 들어가므로 구분한다.
+final class InputReportingTerminalView: LocalProcessTerminalView {
+    var onUserInput: ((ArraySlice<UInt8>) -> Void)?
+    private var isSendingTerminalReply = false
+
+    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        isSendingTerminalReply = true
+        defer { isSendingTerminalReply = false }
+        super.send(source: source, data: data)
+    }
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        super.send(source: source, data: data)
+        if !isSendingTerminalReply { onUserInput?(data) }
     }
 }
