@@ -16,6 +16,9 @@ struct DetailArea: View {
                 SessionTabBar()
                 Divider()
             }
+            if terminals.isBroadcastActive {
+                BroadcastBanner()
+            }
             if let tab = terminals.activeTab {
                 if tab.kind == .files, let model = terminals.fileBrowser(id: tab.focusedPaneID) {
                     FileBrowserView(model: model)
@@ -107,15 +110,9 @@ private struct SessionTabBar: View {
                         .help("위아래로 분할 (⇧⌘D)")
                         .accessibilityLabel("위아래로 분할")
                         .disabled(!terminals.canSplit)
-                        if terminals.canBroadcast {
-                            let isOn = terminals.isBroadcasting(tabID: tab.id)
-                            Button { terminals.toggleBroadcast() } label: {
-                                Image(systemName: "dot.radiowaves.left.and.right")
-                                    .foregroundStyle(isOn ? Color.orange : Color.primary)
-                            }
-                            .help(isOn ? "동시 입력 끄기 (⌥⌘I)" : "모든 칸에 동시 입력 (⌥⌘I)")
-                            .accessibilityLabel(isOn ? "동시 입력 끄기" : "모든 칸에 동시 입력")
-                        }
+                    }
+                    if terminals.canBroadcast {
+                        BroadcastButton()
                     }
                     Button { terminals.isFocusMode.toggle() } label: {
                         Image(systemName: terminals.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -919,5 +916,109 @@ private struct TerminalFindBar: View {
 
     private func search(backwards: Bool) {
         notFound = !terminals.findQuery.isEmpty && !terminals.find(backwards: backwards)
+    }
+}
+
+// MARK: - 동시 입력
+
+/// 탭 막대의 동시 입력 버튼: 누르면 대상 탭을 고르고 켜고 끄는 창을 연다.
+private struct BroadcastButton: View {
+    @Environment(TerminalSessionStore.self) private var terminals
+    @ViewState private var showsTargets = false
+
+    var body: some View {
+        Button { showsTargets = true } label: {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .foregroundStyle(terminals.isBroadcastActive ? Color.orange : Color.primary)
+        }
+        .help(terminals.isBroadcastActive ? "동시 입력 중 · 대상 탭 고르기 (⌥⌘I로 끄기)" : "동시 입력 (⌥⌘I)")
+        .accessibilityLabel("동시 입력")
+        .popover(isPresented: $showsTargets, arrowEdge: .bottom) {
+            BroadcastTargetsView()
+        }
+    }
+}
+
+/// 동시 입력 대상 탭 고르기
+struct BroadcastTargetsView: View {
+    @Environment(TerminalSessionStore.self) private var terminals
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("동시 입력", isOn: Binding(get: { terminals.isBroadcastActive },
+                                           set: { terminals.setBroadcastActive($0) }))
+                .toggleStyle(.switch)
+                .font(.headline)
+            Text("고른 탭의 모든 칸에 같은 키 입력과 붙여넣기가 들어갑니다. 대상이 아닌 탭에서 입력하면 그 탭에만 들어갑니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack {
+                Text("대상 탭").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("모두") { terminals.terminalTabs.forEach { terminals.setBroadcastTarget(tabID: $0.id, included: true) } }
+                    .buttonStyle(.link)
+                Button("지우기") { terminals.terminalTabs.forEach { terminals.setBroadcastTarget(tabID: $0.id, included: false) } }
+                    .buttonStyle(.link)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(terminals.terminalTabs) { tab in
+                        Toggle(isOn: Binding(get: { terminals.isBroadcastTarget(tabID: tab.id) },
+                                             set: { terminals.setBroadcastTarget(tabID: tab.id, included: $0) })) {
+                            targetLabel(tab)
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 260)
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+
+    private func targetLabel(_ tab: TerminalTabLayout) -> some View {
+        let sessions = tab.root.paneIDs.compactMap { terminals.controller(id: $0)?.session }
+        let names = sessions.map(\.title).joined(separator: ", ")
+        return HStack(spacing: 6) {
+            Text(names.isEmpty ? "터미널" : names).lineLimit(1)
+            if sessions.count > 1 {
+                Text("\(sessions.count)칸").font(.caption2).foregroundStyle(.secondary)
+            }
+            if sessions.contains(where: \.isProduction) {
+                Text("PROD").font(.caption2.weight(.bold)).foregroundStyle(.red)
+            }
+        }
+    }
+}
+
+/// 동시 입력이 켜져 있는 동안 탭 막대 아래에 늘 보이는 주황 막대.
+/// 다른 탭은 화면에 보이지 않으므로 어디에 입력이 들어가는지 놓치지 않게 한다.
+private struct BroadcastBanner: View {
+    @Environment(TerminalSessionStore.self) private var terminals
+    @ViewState private var showsTargets = false
+
+    var body: some View {
+        let targetTabs = terminals.terminalTabs.filter { terminals.isBroadcastTarget(tabID: $0.id) }.count
+        HStack(spacing: 8) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+            Text("동시 입력 중 · 탭 \(targetTabs)개 · 세션 \(terminals.broadcastSessionCount)개")
+                .fontWeight(.semibold)
+            if let tab = terminals.activeTerminalTab, !terminals.isBroadcastTarget(tabID: tab.id) {
+                Text("(지금 탭은 대상이 아님)").opacity(0.85)
+            }
+            Spacer()
+            Button("대상 고르기…") { showsTargets = true }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $showsTargets, arrowEdge: .bottom) { BroadcastTargetsView() }
+            Button("끄기") { terminals.setBroadcastActive(false) }
+                .buttonStyle(.borderless)
+        }
+        .font(.caption)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.orange)
     }
 }
