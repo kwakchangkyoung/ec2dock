@@ -218,6 +218,16 @@ final class TerminalSessionStore {
         activeTabID = tab.id
     }
 
+    /// 여러 세션을 한 탭에 바둑판으로 나눠 연다. 첫 칸에 포커스를 준다.
+    func openGrid(_ sessions: [EmbeddedTerminalSession]) {
+        guard let root = PaneNode.grid(sessions.map(\.id)), let first = sessions.first else { return }
+        sessions.forEach(addController)
+        var tab = TerminalTabLayout(firstPane: first.id)
+        tab.root = root
+        tabs.append(tab)
+        activeTabID = tab.id
+    }
+
     /// 서버 파일 탭을 연다. 같은 서버의 파일 탭이 있으면 그 탭을 보여준다.
     func openFiles(_ model: FileBrowserModel) {
         if let existing = fileTabID(for: model.profileID) {

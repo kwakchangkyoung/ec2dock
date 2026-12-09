@@ -8,7 +8,8 @@ struct DashboardView: View {
     @Binding var searchText: String
     @Binding var searchScope: SearchScope
     @Binding var stateFilter: InstanceStateFilter
-    @Binding var selection: String?
+    /// 고른 서버 (⌘·⇧ 클릭으로 여러 대)
+    @Binding var selection: Set<String>
     @ViewState private var pendingDeleteID: String?
     /// 새 모음을 만든 뒤 넣을 서버들 (서버 우클릭 > 모음 > 새 모음…)
     @ViewState private var newCollectionMembers: [String]?
@@ -35,14 +36,19 @@ struct DashboardView: View {
                 }
             }
         }
-        // 더블클릭·Return: 기본 터미널로 접속 / 우클릭: 서버 동작 메뉴
+        // 더블클릭·Return: 기본 터미널로 접속(여러 대면 서버마다 탭) / 우클릭: 서버 동작 메뉴
         .contextMenu(forSelectionType: String.self) { ids in
-            if let id = ids.first, let item = state.item(id: id) {
+            if ids.count > 1 {
+                MultiServerMenu(profileIDs: orderedIDs(ids)) { newCollectionMembers = orderedIDs(ids) }
+            } else if let id = ids.first, let item = state.item(id: id) {
                 contextMenu(for: item)
             }
         } primaryAction: { ids in
-            guard let id = ids.first else { return }
-            Task { await connections.connect(profileID: id, terminal: nil, source: .list) }
+            if ids.count > 1 {
+                Task { await connections.connect(profileIDs: orderedIDs(ids), layout: .tabs) }
+            } else if let id = ids.first {
+                Task { await connections.connect(profileID: id, terminal: nil, source: .list) }
+            }
         }
         .overlay {
             if items.isEmpty {
@@ -75,7 +81,7 @@ struct DashboardView: View {
             presenting: pendingDeleteID
         ) { id in
             Button("삭제", role: .destructive) {
-                if selection == id { selection = nil }
+                selection.remove(id)
                 state.deleteProfile(id: id)
             }
             Button("취소", role: .cancel) {}
@@ -94,6 +100,13 @@ struct DashboardView: View {
             ServerRowView(item: item, density: density)
                 .tag(item.id)
         }
+    }
+
+    /// 이름 순서대로 (여는 탭·칸 순서)
+    private func orderedIDs(_ ids: Set<String>) -> [String] {
+        state.profiles.filter { ids.contains($0.id) }
+            .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            .map(\.id)
     }
 
     @ViewBuilder

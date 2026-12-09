@@ -45,6 +45,35 @@ final class ConnectionCoordinator {
         var action: Action = .connect
     }
 
+    /// 여러 서버를 한 번에 열 때 배치
+    enum BatchLayout {
+        /// 서버마다 탭 하나 (외부 터미널은 서버마다 창·탭 하나)
+        case tabs
+        /// 한 탭에 바둑판으로 나눠서 (내장 터미널)
+        case split
+    }
+
+    /// 여러 서버 접속 전에 한 번 받는 확인 (운영 서버가 섞였거나 많이 열 때)
+    struct PendingBatch {
+        let targets: [ConnectionTarget]
+        /// 접속 준비에서 이미 실패한 서버
+        let failures: [BatchFailure]
+        let layout: BatchLayout
+        let terminal: TerminalApp?
+        var productionNames: [String] {
+            targets.filter(\.profile.isProduction).map(\.profile.displayName)
+        }
+    }
+
+    struct BatchFailure {
+        let profileID: String
+        let name: String
+        let reason: String
+    }
+
+    /// 이보다 많이 열면 한 번 확인한다.
+    static let batchConfirmationThreshold = 10
+
     /// 목록에서 시작한 동작의 오류 (상세 화면이 보이지 않을 수 있어 알림으로 보여준다)
     struct ListAlert {
         let profileID: String
@@ -59,6 +88,7 @@ final class ConnectionCoordinator {
     private(set) var connectingIDs: Set<String> = []
     private(set) var feedback: [String: Feedback] = [:]
     var pendingConfirmation: PendingConfirmation?
+    var pendingBatch: PendingBatch?
     /// 접속 설정 시트를 열 서버
     var editingProfileID: String?
     var listAlert: ListAlert?
@@ -89,6 +119,84 @@ final class ConnectionCoordinator {
         } catch {
             report(.failure(error), attempt: nil, profileID: profileID, source: source)
         }
+    }
+
+    // MARK: 여러 서버 접속
+
+    /// 고른 서버들을 한 번에 연다. 접속할 수 없는 서버는 건너뛰고 끝에 한 번에 알린다.
+    /// 운영 서버가 섞여 있거나 너무 많으면 한 번만 확인받는다.
+    func connect(profileIDs: [String], layout: BatchLayout, terminal: TerminalApp? = nil) async {
+        var targets: [ConnectionTarget] = []
+        var failures: [BatchFailure] = []
+        for id in profileIDs where !connectingIDs.contains(id) {
+            do {
+                targets.append(try state.prepareConnection(for: id))
+            } catch {
+                failures.append(BatchFailure(profileID: id, name: state.profile(id: id)?.displayName ?? id,
+                                             reason: TerminalErrorText.describe(error)))
+            }
+        }
+        // 한 탭에 나누는 것은 내장 터미널에서만 할 수 있다.
+        let app: TerminalApp? = layout == .split ? .embedded : terminal
+        let batch = PendingBatch(targets: targets, failures: failures, layout: layout, terminal: app)
+        guard !targets.isEmpty else {
+            reportBatch(failures: failures)
+            return
+        }
+        let needsProduction = targets.contains { state.requiresProductionConfirmation(for: $0.profile) }
+        if needsProduction || targets.count > Self.batchConfirmationThreshold {
+            pendingBatch = batch
+        } else {
+            await run(batch, confirmed: false)
+        }
+    }
+
+    func confirmPendingBatch() {
+        guard let batch = pendingBatch else { return }
+        pendingBatch = nil
+        Task { await run(batch, confirmed: true) }
+    }
+
+    private func run(_ batch: PendingBatch, confirmed: Bool) async {
+        // 확인 창을 거쳤다면 건너뛴 서버는 이미 알렸다.
+        var failures = confirmed ? [] : batch.failures
+        var sessions: [EmbeddedTerminalSession] = []
+        for target in batch.targets {
+            let profileID = target.profile.id
+            let app = batch.terminal ?? TerminalApp(rawValue: target.settings.terminalIdentifier) ?? .iTerm2
+            guard !connectingIDs.contains(profileID) else { continue }
+            connectingIDs.insert(profileID)
+            defer { connectingIDs.remove(profileID) }
+            feedback[profileID] = nil
+            do {
+                switch try await state.connect(target, productionConfirmed: confirmed, terminal: app) {
+                case .external(let message):
+                    feedback[profileID] = Feedback(kind: .success(message), attempt: nil)
+                case .embedded(let session):
+                    sessions.append(session)
+                }
+            } catch {
+                let connectionError = (error as? ConnectionError) ?? .launchFailed(error.localizedDescription)
+                feedback[profileID] = Feedback(kind: .failure(connectionError), attempt: nil)
+                failures.append(BatchFailure(profileID: profileID, name: target.profile.displayName,
+                                             reason: TerminalErrorText.describe(connectionError)))
+            }
+        }
+        switch batch.layout {
+        case .tabs: sessions.forEach(terminals.open)
+        case .split: terminals.openGrid(sessions)
+        }
+        reportBatch(failures: failures)
+    }
+
+    /// 실패한 서버를 한 번에 알린다. "접속 설정 열기"는 첫 번째 서버의 설정을 연다.
+    private func reportBatch(failures: [BatchFailure]) {
+        guard let first = failures.first else { return }
+        listAlert = ListAlert(
+            profileID: first.profileID,
+            title: "서버 \(failures.count)대에 접속하지 못했습니다",
+            message: failures.map { "• \($0.name): \($0.reason)" }.joined(separator: "\n"),
+            attempt: nil)
     }
 
     func confirmPending() {

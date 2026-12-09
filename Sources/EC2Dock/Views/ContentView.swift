@@ -10,7 +10,7 @@ struct ContentView: View {
     @Environment(TerminalSessionStore.self) private var terminals
     @Environment(ConnectionCoordinator.self) private var connections
     @ViewState private var sidebarSelection: SidebarItem? = .servers(.all)
-    @ViewState private var selectedServerID: String?
+    @ViewState private var selectedServerIDs: Set<String> = []
     @ViewState private var searchText = ""
     @ViewState private var searchScope: SearchScope = .all
     @ViewState private var stateFilter: InstanceStateFilter = .all
@@ -31,12 +31,12 @@ struct ContentView: View {
                     serverList
                         .frame(minWidth: 320, idealWidth: 380, maxWidth: 600, maxHeight: .infinity)
                 }
-                DetailArea(selectedServerID: selectedServerID)
+                DetailArea(selectedServerIDs: selectedServerIDs)
                     .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // 목록에서 서버를 고르면 그 서버 정보를 보여준다. 열린 터미널 탭은 유지된다.
-        .onChange(of: selectedServerID) {
+        .onChange(of: selectedServerIDs) {
             terminals.activeTabID = nil
         }
         // 넓게 보기는 사용자가 버튼(⇧⌘F)으로만 켜고 끈다. 탭을 옮겨도 그대로 유지하고,
@@ -108,6 +108,14 @@ struct ContentView: View {
         ) { _ in
             connections.confirmPending()
         }
+        .alert(batchConfirmationTitle,
+               isPresented: Binding(get: { connections.pendingBatch != nil }, set: { if !$0 { connections.pendingBatch = nil } }),
+               presenting: connections.pendingBatch) { batch in
+            Button("접속", role: batch.productionNames.isEmpty ? nil : .destructive) { connections.confirmPendingBatch() }
+            Button("취소", role: .cancel) {}
+        } message: { batch in
+            Text(batchConfirmationMessage(batch))
+        }
         .sheet(isPresented: Binding(get: { connections.editingProfileID != nil },
                                     set: { if !$0 { connections.editingProfileID = nil } })) {
             if let id = connections.editingProfileID, let profile = state.profile(id: id) {
@@ -137,10 +145,27 @@ struct ContentView: View {
         switch sidebarSelection {
         case .servers(let filter):
             DashboardView(filter: filter, searchText: $searchText, searchScope: $searchScope,
-                          stateFilter: $stateFilter, selection: $selectedServerID)
+                          stateFilter: $stateFilter, selection: $selectedServerIDs)
         case nil:
             ContentUnavailableView("항목을 선택하세요", systemImage: "sidebar.left")
         }
+    }
+
+    private var batchConfirmationTitle: String {
+        "서버 \(connections.pendingBatch?.targets.count ?? 0)대에 접속합니다"
+    }
+
+    private func batchConfirmationMessage(_ batch: ConnectionCoordinator.PendingBatch) -> String {
+        var lines: [String] = []
+        if !batch.productionNames.isEmpty {
+            lines.append("운영(Production) 서버 \(batch.productionNames.count)대가 포함되어 있습니다:")
+            lines += batch.productionNames.map { "• \($0)" }
+        }
+        if !batch.failures.isEmpty {
+            lines.append("접속할 수 없어 건너뛰는 서버 \(batch.failures.count)대: " + batch.failures.map(\.name).joined(separator: ", "))
+        }
+        lines.append(batch.layout == .split ? "한 탭에 나눠서 엽니다." : "서버마다 터미널을 하나씩 엽니다.")
+        return lines.joined(separator: "\n")
     }
 
     /// Production 확인 창의 제목과 확인 버튼 (접속·명령 복사·파일 열기)

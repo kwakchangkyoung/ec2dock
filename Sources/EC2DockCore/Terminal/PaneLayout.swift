@@ -45,6 +45,21 @@ public indirect enum PaneNode: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// 여러 칸을 바둑판으로 배치한다 (여러 서버를 한 탭에 나눠서 열 때).
+    /// 열 수는 칸 수의 제곱근을 올림한 값이고, 왼쪽 열부터 위에서 아래로 채운다.
+    /// 예: 2칸 → 좌우, 3칸 → [2, 1], 4칸 → 2×2, 5칸 → [2, 2, 1]. 칸이 없으면 nil.
+    public static func grid(_ ids: [UUID]) -> PaneNode? {
+        guard let first = ids.first else { return nil }
+        guard ids.count > 1 else { return .pane(first) }
+        let columnCount = Int(Double(ids.count).squareRoot().rounded(.up))
+        let rowsPerColumn = Int((Double(ids.count) / Double(columnCount)).rounded(.up))
+        let columns: [PaneNode] = stride(from: 0, to: ids.count, by: rowsPerColumn).map { start in
+            let column = ids[start..<min(start + rowsPerColumn, ids.count)].map { PaneNode.pane($0) }
+            return column.count == 1 ? column[0] : .split(id: UUID(), axis: .vertical, children: column)
+        }
+        return columns.count == 1 ? columns[0] : .split(id: UUID(), axis: .horizontal, children: columns)
+    }
+
     /// 칸을 제거한다. 자식이 하나만 남은 분할은 그 자식으로 접는다. 모두 사라지면 nil.
     public func removing(_ target: UUID) -> PaneNode? {
         switch self {

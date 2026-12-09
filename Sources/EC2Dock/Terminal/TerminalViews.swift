@@ -8,7 +8,7 @@ import SwiftUI
 struct DetailArea: View {
     @Environment(AppState.self) private var state
     @Environment(TerminalSessionStore.self) private var terminals
-    let selectedServerID: String?
+    let selectedServerIDs: Set<String>
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,7 +24,9 @@ struct DetailArea: View {
                     TerminalTabView(tabID: tab.id)
                         .id(tab.id)
                 }
-            } else if let id = selectedServerID, let item = state.item(id: id) {
+            } else if selectedServerIDs.count > 1 {
+                MultiSelectionView(profileIDs: selectedServerIDs)
+            } else if let id = selectedServerIDs.first, let item = state.item(id: id) {
                 ServerDetailView(item: item)
                     .id(item.id)
             } else {

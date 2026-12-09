@@ -129,3 +129,40 @@ struct TerminalKeyMappingTests {
         #expect(TerminalKeyMapping.bytes(for: .pageDown, applicationCursor: true, alternateScreen: false) == nil)
     }
 }
+
+@Suite("여러 서버를 한 탭에 나누기 (PaneNode.grid)")
+struct PaneGridTests {
+    private func ids(_ n: Int) -> [UUID] { (0..<n).map { _ in UUID() } }
+
+    /// 열마다 칸 수 (가로 분할이 아니면 한 열)
+    private func columnSizes(_ node: PaneNode) -> [Int] {
+        switch node {
+        case .pane: return [1]
+        case .split(_, .vertical, let children): return [children.count]
+        case .split(_, .horizontal, let children): return children.map { $0.paneIDs.count }
+        }
+    }
+
+    @Test func emptyAndSingle() {
+        #expect(PaneNode.grid([]) == nil)
+        let one = ids(1)
+        #expect(PaneNode.grid(one) == .pane(one[0]))
+    }
+
+    @Test func layoutsByCount() {
+        #expect(columnSizes(PaneNode.grid(ids(2))!) == [1, 1])
+        #expect(columnSizes(PaneNode.grid(ids(3))!) == [2, 1])
+        #expect(columnSizes(PaneNode.grid(ids(4))!) == [2, 2])
+        #expect(columnSizes(PaneNode.grid(ids(5))!) == [2, 2, 1])
+        #expect(columnSizes(PaneNode.grid(ids(6))!) == [2, 2, 2])
+        #expect(columnSizes(PaneNode.grid(ids(9))!) == [3, 3, 3])
+    }
+
+    /// 순서를 지키며 모든 칸을 한 번씩만 넣는다.
+    @Test func keepsOrderAndEveryPane() {
+        for n in 1...12 {
+            let list = ids(n)
+            #expect(PaneNode.grid(list)?.paneIDs == list)
+        }
+    }
+}
