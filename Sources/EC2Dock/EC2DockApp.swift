@@ -128,6 +128,11 @@ private struct TerminalCommands: Commands {
 
             Divider()
 
+            Button(terminals.activeTab.map { terminals.isBroadcasting(tabID: $0.id) } == true
+                   ? "동시 입력 끄기" : "모든 칸에 동시 입력") { terminals.toggleBroadcast() }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(!terminals.canBroadcast)
+
             Button(terminals.isFocusMode ? "목록 다시 보기" : "터미널 넓게 보기") { terminals.isFocusMode.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(terminals.activeTab == nil && !terminals.isFocusMode)

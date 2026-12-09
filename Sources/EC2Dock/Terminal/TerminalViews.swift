@@ -107,6 +107,15 @@ private struct SessionTabBar: View {
                         .help("위아래로 분할 (⇧⌘D)")
                         .accessibilityLabel("위아래로 분할")
                         .disabled(!terminals.canSplit)
+                        if terminals.canBroadcast {
+                            let isOn = terminals.isBroadcasting(tabID: tab.id)
+                            Button { terminals.toggleBroadcast() } label: {
+                                Image(systemName: "dot.radiowaves.left.and.right")
+                                    .foregroundStyle(isOn ? Color.orange : Color.primary)
+                            }
+                            .help(isOn ? "동시 입력 끄기 (⌥⌘I)" : "모든 칸에 동시 입력 (⌥⌘I)")
+                            .accessibilityLabel(isOn ? "동시 입력 끄기" : "모든 칸에 동시 입력")
+                        }
                     }
                     Button { terminals.isFocusMode.toggle() } label: {
                         Image(systemName: terminals.isFocusMode ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -181,6 +190,11 @@ private struct SessionTabLabel: View {
                 .frame(width: 7, height: 7)
             Text(controller?.session.title ?? "터미널")
                 .lineLimit(1)
+            if terminals.isBroadcasting(tabID: tab.id) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .foregroundStyle(.orange)
+                    .help("동시 입력 중: 한 칸에 입력하면 이 탭의 모든 칸에 같이 입력됩니다")
+            }
             if paneCount > 1 {
                 Text("\(paneCount)")
                     .font(.caption2.weight(.semibold))
@@ -458,6 +472,10 @@ struct TerminalPaneView: View {
     let isSplit: Bool
 
     @ViewState private var isReconnecting = false
+
+    private var isBroadcasting: Bool {
+        terminals.tab(containing: paneID).map { terminals.isBroadcasting(tabID: $0.id) } ?? false
+    }
     @ViewState private var reconnectError: String?
     @ViewState private var pendingProductionTarget: ConnectionTarget?
 
@@ -484,8 +502,10 @@ struct TerminalPaneView: View {
             }
         }
         .overlay {
-            // 분할 중에는 포커스된 칸을 강조색 테두리로 표시한다.
-            if isSplit && isFocused {
+            // 동시 입력 중에는 모든 칸을 주황 테두리로, 그 외 분할 중에는 포커스된 칸을 강조색 테두리로 표시한다.
+            if isBroadcasting {
+                Rectangle().strokeBorder(Color.orange, lineWidth: isFocused ? 3 : 2).allowsHitTesting(false)
+            } else if isSplit && isFocused {
                 Rectangle().strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 2).allowsHitTesting(false)
             }
         }
@@ -502,6 +522,13 @@ struct TerminalPaneView: View {
             Text(controller.session.title).font(.caption.weight(.semibold)).lineLimit(1)
             Text(controller.session.destination).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Spacer()
+            if isBroadcasting {
+                Text("동시 입력")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .background(Color.orange, in: Capsule())
+            }
             Button {
                 if controller.isRunning {
                     terminals.pendingClosePaneID = paneID
