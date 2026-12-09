@@ -34,8 +34,11 @@ struct DetailArea: View {
                     .id(item.id)
             } else {
                 ContentUnavailableView("서버를 선택하세요", systemImage: "server.rack")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // 탭 막대는 늘 위에 붙인다. 안내 화면처럼 내용이 작아도 화면 가운데로 몰리지 않게 한다.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 }
 
