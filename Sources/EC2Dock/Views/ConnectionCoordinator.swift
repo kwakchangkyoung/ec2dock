@@ -186,6 +186,8 @@ final class ConnectionCoordinator {
         case .tabs: sessions.forEach(terminals.open)
         case .split: terminals.openGrid(sessions)
         }
+        // 한 번에 연 탭들은 동시 입력 대상으로 미리 골라 둔다 (켜는 것은 사용자가 한다).
+        terminals.preselectBroadcastTargets(sessions.compactMap { terminals.tab(containing: $0.id)?.id })
         reportBatch(failures: failures)
     }
 

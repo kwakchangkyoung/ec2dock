@@ -128,8 +128,7 @@ private struct TerminalCommands: Commands {
 
             Divider()
 
-            Button(terminals.activeTab.map { terminals.isBroadcasting(tabID: $0.id) } == true
-                   ? "동시 입력 끄기" : "모든 칸에 동시 입력") { terminals.toggleBroadcast() }
+            Button(terminals.isBroadcastActive ? "동시 입력 끄기" : "동시 입력 켜기") { terminals.toggleBroadcast() }
                 .keyboardShortcut("i", modifiers: [.command, .option])
                 .disabled(!terminals.canBroadcast)
 

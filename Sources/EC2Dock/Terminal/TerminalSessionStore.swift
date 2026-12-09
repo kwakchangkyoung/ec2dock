@@ -299,7 +299,8 @@ final class TerminalSessionStore {
     /// 닫은 탭이 보이던 탭이면 이웃 탭(없으면 "서버 정보")으로 옮긴다.
     private func removeTab(at index: Int) {
         let removed = tabs.remove(at: index)
-        broadcastingTabIDs.remove(removed.id)
+        broadcastTabIDs.remove(removed.id)
+        if broadcastTabIDs.isEmpty || !canBroadcast { isBroadcastActive = false }
         guard activeTabID == removed.id else { return }
         activeTabID = tabs.isEmpty ? nil : tabs[min(index, tabs.count - 1)].id
     }
@@ -314,33 +315,75 @@ final class TerminalSessionStore {
 
     // MARK: 동시 입력
 
-    /// 모든 칸에 같은 입력을 보내는 탭
-    private(set) var broadcastingTabIDs: Set<UUID> = []
+    /// 동시 입력 대상으로 고른 탭. 켜져 있으면 이 탭들의 모든 칸에 같은 입력을 보낸다.
+    private(set) var broadcastTabIDs: Set<UUID> = []
+    /// 동시 입력이 켜져 있는지 (대상 탭이 하나도 없으면 꺼진다)
+    private(set) var isBroadcastActive = false
 
-    /// 지금 탭이 분할된 터미널이라 동시 입력을 켤 수 있는지
+    /// 내장 터미널 탭 (동시 입력 대상으로 고를 수 있는 탭)
+    var terminalTabs: [TerminalTabLayout] {
+        tabs.filter { $0.kind == .terminal }
+    }
+
+    /// 동시 입력을 쓸 수 있는지: 내장 터미널 세션이 둘 이상 열려 있어야 한다.
     var canBroadcast: Bool {
-        guard let tab = activeTerminalTab else { return false }
-        return tab.root.paneIDs.count > 1
+        terminalTabs.reduce(0) { $0 + $1.root.paneIDs.count } > 1
     }
 
+    /// 이 탭에 지금 동시 입력이 들어가는지 (켜져 있고 대상으로 고른 탭)
     func isBroadcasting(tabID: UUID) -> Bool {
-        broadcastingTabIDs.contains(tabID)
+        isBroadcastActive && broadcastTabIDs.contains(tabID)
     }
 
-    /// 지금 탭의 동시 입력을 켜고 끈다.
+    func isBroadcastTarget(tabID: UUID) -> Bool {
+        broadcastTabIDs.contains(tabID)
+    }
+
+    /// 대상 탭 안의 세션 수 (동시 입력 막대에 표시)
+    var broadcastSessionCount: Int {
+        terminalTabs.filter { broadcastTabIDs.contains($0.id) }.reduce(0) { $0 + $1.root.paneIDs.count }
+    }
+
+    /// 동시 입력을 켜고 끈다. 대상을 고르지 않은 채 켜면 지금 탭을 대상으로 한다.
+    func setBroadcastActive(_ active: Bool) {
+        if active, broadcastTabIDs.isEmpty, let tab = activeTerminalTab {
+            broadcastTabIDs.insert(tab.id)
+        }
+        isBroadcastActive = active && canBroadcast && !broadcastTabIDs.isEmpty
+    }
+
     func toggleBroadcast() {
-        guard let tab = activeTerminalTab else { return }
-        if broadcastingTabIDs.remove(tab.id) == nil, canBroadcast {
-            broadcastingTabIDs.insert(tab.id)
+        setBroadcastActive(!isBroadcastActive)
+    }
+
+    /// 탭을 동시 입력 대상에 넣거나 뺀다. 대상이 모두 빠지면 동시 입력을 끈다.
+    func setBroadcastTarget(tabID: UUID, included: Bool) {
+        guard terminalTabs.contains(where: { $0.id == tabID }) else { return }
+        if included {
+            broadcastTabIDs.insert(tabID)
+        } else {
+            broadcastTabIDs.remove(tabID)
+            if broadcastTabIDs.isEmpty { isBroadcastActive = false }
         }
     }
 
-    /// 한 칸에서 사용자가 입력한 내용(키, 붙여넣기)을 같은 탭의 다른 칸에도 보낸다.
-    /// 그 칸 자체에는 이미 보냈으므로 나머지 칸에만 보낸다. 끝난 세션은 건너뛴다.
+    /// 한 번에 연 탭들을 동시 입력 대상으로 미리 골라 둔다 (켜지는 않는다).
+    /// 동시 입력이 꺼져 있으면 이 탭들로 대상을 바꾸고, 켜져 있으면 지금 대상에 더한다.
+    func preselectBroadcastTargets(_ tabIDs: [UUID]) {
+        let ids = Set(tabIDs.filter { id in terminalTabs.contains { $0.id == id } })
+        guard !ids.isEmpty else { return }
+        broadcastTabIDs = isBroadcastActive ? broadcastTabIDs.union(ids) : ids
+    }
+
+    /// 한 칸에서 사용자가 입력한 내용(키, 붙여넣기)을 대상 탭들의 다른 모든 칸에도 보낸다.
+    /// 입력한 칸이 대상 탭에 없으면 보내지 않는다. 그 칸 자체에는 이미 보냈으므로 나머지 칸에만 보낸다. 끝난 세션은 건너뛴다.
     private func broadcastInput(from paneID: UUID, _ data: ArraySlice<UInt8>) {
-        guard let tab = tabs.first(where: { $0.contains(paneID) }), broadcastingTabIDs.contains(tab.id) else { return }
-        for other in tab.root.paneIDs where other != paneID {
-            controllers[other]?.sendToProcess(data)
+        guard isBroadcastActive, let tab = tabs.first(where: { $0.contains(paneID) }),
+              broadcastTabIDs.contains(tab.id) else { return }
+        for target in terminalTabs where broadcastTabIDs.contains(target.id) {
+            for other in target.root.paneIDs where other != paneID {
+                controllers[other]?.sendToProcess(data)
+            }
         }
     }
 
