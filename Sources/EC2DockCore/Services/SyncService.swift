@@ -150,6 +150,8 @@ public protocol SyncService: Sendable {
     /// 저장한 뒤 호출자가 병합을 완료한 충돌 버전만 해결 처리한다.
     func save(_ document: SyncedProfilesDocument, replacing expected: SyncedProfilesDocument?,
               resolvingConflictVersions: [SyncedProfilesDocument]) async throws
+    /// 해석할 수 없는 파일을 백업해 두고 `document`로 새로 만든다. 백업 파일 이름을 돌려준다.
+    func rebuild(with document: SyncedProfilesDocument) async throws -> String?
 }
 
 extension SyncService {

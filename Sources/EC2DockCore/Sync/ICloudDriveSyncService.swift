@@ -49,6 +49,15 @@ public struct ICloudDriveSyncService: SyncService {
             }
 
             let data = try Self.coordinatedRead(url)
+            // 빈 파일은 "아직 동기화한 적 없음"과 같게 본다(덮어써도 잃을 내용이 없다).
+            // 단, iCloud가 아직 내용을 내려받는 중이면 비어 보일 수 있으므로 내려받기가 끝난 파일만 그렇게 본다.
+            if Self.isBlank(data) {
+                guard Self.isDownloaded(url) else {
+                    try? fileManager.startDownloadingUbiquitousItem(at: url)
+                    throw SyncError.downloading
+                }
+                return SyncSnapshot(document: nil)
+            }
             let document = try Self.decode(data)
             // 해석할 수 없는 버전 하나 때문에 동기화 전체를 멈추지 않는다. 그 버전은 해결 처리하지 않고 보존한다.
             let versions = (NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? [])
@@ -104,8 +113,14 @@ public struct ICloudDriveSyncService: SyncService {
             result = Result {
                 let unchanged: Bool
                 if FileManager.default.fileExists(atPath: writeURL.path) {
-                    let current = try? decode(Data(contentsOf: writeURL))
-                    unchanged = current != nil && current == expected
+                    let currentData = try Data(contentsOf: writeURL)
+                    if isBlank(currentData) {
+                        // 빈 파일은 문서가 없는 것과 같다 (load와 같은 기준).
+                        unchanged = expected == nil
+                    } else {
+                        let current = try? decode(currentData)
+                        unchanged = current != nil && current == expected
+                    }
                 } else {
                     unchanged = expected == nil
                 }
@@ -121,6 +136,56 @@ public struct ICloudDriveSyncService: SyncService {
         } catch {
             throw SyncError.fileAccess("쓰기 실패")
         }
+    }
+
+    /// 해석할 수 없는 iCloud 파일을 옆에 백업해 두고 `document`로 새로 만든다.
+    /// 사용자가 직접 고른 경우에만 부른다 (손상된 파일을 자동으로 덮어쓰지 않는다).
+    /// - Returns: 백업한 파일 이름 (원래 파일이 없었으면 nil)
+    public func rebuild(with document: SyncedProfilesDocument) async throws -> String? {
+        if case .unavailable(let reason) = await availability() { throw SyncError.unavailable(reason) }
+        let url = fileURL
+        let data = try Self.encoder.encode(document)
+        let backupName = "ServerProfiles.unreadable-\(Self.timestamp()).json"
+        return try await Self.onBackground {
+            var coordinationError: NSError?
+            var result: Result<String?, Error> = .failure(SyncError.fileAccess("쓰기 실패"))
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { writeURL in
+                result = Result {
+                    var backedUp: String?
+                    if FileManager.default.fileExists(atPath: writeURL.path) {
+                        try FileManager.default.copyItem(at: writeURL, to: writeURL.deletingLastPathComponent().appending(path: backupName))
+                        backedUp = backupName
+                    }
+                    try data.write(to: writeURL, options: .atomic)
+                    return backedUp
+                }
+            }
+            if coordinationError != nil { throw SyncError.fileAccess("쓰기 조정 실패") }
+            do {
+                return try result.get()
+            } catch {
+                throw SyncError.fileAccess("백업하거나 새로 쓰지 못했습니다.")
+            }
+        }
+    }
+
+    private static func timestamp() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: Date())
+    }
+
+    /// 내용이 없거나 공백뿐인 파일
+    static func isBlank(_ data: Data) -> Bool {
+        data.allSatisfy { $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }
+    }
+
+    /// iCloud 파일이 이 Mac에 최신으로 내려받아져 있는지. iCloud 파일이 아니면(테스트 등) 내려받은 것으로 본다.
+    static func isDownloaded(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+              values.isUbiquitousItem == true else { return true }
+        return values.ubiquitousItemDownloadingStatus == .current
     }
 
     /// 지원하지 않는 스키마나 손상된 파일은 덮어쓰지 않도록 오류로 처리한다.
