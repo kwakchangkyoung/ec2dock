@@ -56,6 +56,8 @@ public final class AppState {
     public private(set) var syncStatus: SyncStatus = .disabled
     public private(set) var syncAvailability: SyncAvailability?
     public private(set) var syncConflicts: [SyncConflict] = []
+    /// iCloud 파일을 해석할 수 없어 동기화가 멈췄다 (사용자가 백업 후 다시 만들기를 고를 수 있다)
+    public private(set) var syncFileUnreadable = false
     /// 사용자가 삭제한 서버 (복원할 수 있다)
     public private(set) var deletedProfiles: [ProfileTombstone] = []
     /// 서버 모음 (iCloud로 동기화)
@@ -645,6 +647,7 @@ public final class AppState {
         defer { isSyncing = false }
         syncStatus = .syncing
 
+        syncFileUnreadable = false
         do {
             // 읽은 뒤 저장하기 전에 다른 Mac이 파일을 바꿨으면 다시 읽어 병합한다.
             var attempt = 1
@@ -659,8 +662,36 @@ public final class AppState {
         } catch is CancellationError {
             syncStatus = .disabled
         } catch {
+            syncFileUnreadable = (error as? SyncError) == .invalidDocument
             syncStatus = .failed((error as? LocalizedError)?.errorDescription ?? "알 수 없는 오류")
         }
+    }
+
+    /// 해석할 수 없는 iCloud 파일을 백업해 두고, 이 Mac의 목록으로 새로 만든 뒤 다시 동기화한다.
+    /// 다른 Mac의 변경 중 그 파일에만 있던 내용은 새 파일에 없으므로, 사용자가 직접 고를 때만 실행한다.
+    /// - Returns: 백업한 파일 이름 (원래 파일이 없었으면 nil)
+    @discardableResult
+    public func rebuildSyncFile() async -> String? {
+        guard preferences.iCloudSyncEnabled, !isSyncing else { return nil }
+        isSyncing = true
+        syncStatus = .syncing
+        let document = SyncedProfilesDocument(profiles: profiles, deletedProfiles: deletedProfiles,
+                                              collections: collections, deletedCollections: deletedCollections)
+        let backup: String?
+        do {
+            backup = try await syncService.rebuild(with: document)
+        } catch {
+            isSyncing = false
+            syncStatus = .failed((error as? LocalizedError)?.errorDescription ?? "알 수 없는 오류")
+            return nil
+        }
+        // 새 파일 내용이 다음 병합의 기준이 된다.
+        syncBase = profiles
+        persist(syncBase, to: .syncBase)
+        syncFileUnreadable = false
+        isSyncing = false
+        await syncNow()
+        return backup
     }
 
     private func performSync() async throws {

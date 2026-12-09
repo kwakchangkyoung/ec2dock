@@ -160,6 +160,13 @@ public actor MockSyncService: SyncService {
         conflictVersions.removeAll { resolvingConflictVersions.contains($0) }
         saveCount += 1
     }
+
+    public func rebuild(with document: SyncedProfilesDocument) async throws -> String? {
+        if let failure { throw failure }
+        self.document = document
+        saveCount += 1
+        return nil
+    }
 }
 
 /// 메모리 안의 가짜 서버 파일 시스템. 샘플 모드와 테스트에서 쓴다.

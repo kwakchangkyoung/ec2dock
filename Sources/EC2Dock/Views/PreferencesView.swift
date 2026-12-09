@@ -260,6 +260,8 @@ private struct SyncSettingsTab: View {
     @Environment(AppState.self) private var state
     @ViewState private var confirmsEnablingSync = false
     @ViewState private var showsConflicts = false
+    @ViewState private var confirmsRebuild = false
+    @ViewState private var rebuildResult: String?
 
     var body: some View {
         Form {
@@ -280,6 +282,20 @@ private struct SyncSettingsTab: View {
                     if !state.syncConflicts.isEmpty {
                         Button("충돌 \(state.syncConflicts.count)건 해결…") { showsConflicts = true }
                     }
+                    if state.syncFileUnreadable {
+                        Button("iCloud 파일 다시 만들기…") { confirmsRebuild = true }
+                    }
+                }
+                if state.syncFileUnreadable {
+                    Label("iCloud의 동기화 파일이 손상되어 동기화를 멈췄습니다. 파일은 덮어쓰지 않았습니다. 다른 Mac에서 최신 버전의 EC2Dock으로 고칠 수 없다면, 손상된 파일을 백업해 두고 이 Mac의 목록으로 다시 만드세요.",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if let rebuildResult {
+                    Text(rebuildResult)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             } footer: {
                 Text("동기화: 서버 별칭, 계정 ID, 리전, 인스턴스 ID, 그룹, 환경, 즐겨찾기, 접속 방식, SSH 사용자명·포트, Bastion 참조\n동기화하지 않음: SSH 키 경로와 개인키, AWS 자격 증명과 프로필 매핑, IP·상태 캐시, 앱 설정")
@@ -297,6 +313,17 @@ private struct SyncSettingsTab: View {
             Text("서버 이름, AWS 계정 ID, 인스턴스 ID가 iCloud Drive에 저장됩니다. 회사 정책상 운영 정보를 개인 iCloud에 저장해도 되는지 먼저 확인하세요. SSH 키와 AWS 자격 증명은 저장하지 않습니다.")
         }
         .sheet(isPresented: $showsConflicts) { SyncConflictView() }
+        .alert("iCloud 동기화 파일을 다시 만들까요?", isPresented: $confirmsRebuild) {
+            Button("백업하고 다시 만들기", role: .destructive) {
+                Task {
+                    let backup = await state.rebuildSyncFile()
+                    rebuildResult = backup.map { "손상된 파일을 iCloud Drive/EC2Dock/\($0)(으)로 백업했습니다." }
+                }
+            }
+            Button("취소", role: .cancel) {}
+        } message: {
+            Text("이 Mac의 서버 목록과 모음으로 iCloud 파일을 새로 만듭니다. 지금 파일은 같은 폴더에 백업합니다. 다른 Mac에만 있던 변경은 그 Mac이 다음에 동기화할 때 합쳐집니다.")
+        }
     }
 
     /// 켤 때는 확인을 거치고, 끌 때는 바로 끈다 (이 Mac의 데이터는 그대로 남는다).

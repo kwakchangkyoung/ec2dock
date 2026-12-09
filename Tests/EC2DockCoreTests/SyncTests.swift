@@ -544,6 +544,70 @@ struct ICloudDriveSyncServiceTests {
         }
     }
 
+    /// 빈 파일(크기 0 또는 공백뿐)은 아직 동기화하지 않은 것과 같게 보고, 그 위에 저장할 수 있다.
+    @Test func blankFileIsTreatedAsNoDocument() async throws {
+        let (service, root) = try makeService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let url = service.directory.appendingPathComponent(ICloudDriveSyncService.fileName)
+
+        for blank in ["", "  \n"] {
+            try Data(blank.utf8).write(to: url)
+            #expect(try await service.load().document == nil)
+        }
+        let document = SyncedProfilesDocument(profiles: [profile()])
+        try await service.save(document, replacing: nil)
+        #expect(try await service.load().document == document)
+    }
+
+    /// 손상된 파일은 다시 만들 때 옆에 백업한다.
+    @Test func rebuildBacksUpUnreadableFile() async throws {
+        let (service, root) = try makeService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let url = service.directory.appendingPathComponent(ICloudDriveSyncService.fileName)
+        try Data("{broken".utf8).write(to: url)
+
+        let document = SyncedProfilesDocument(profiles: [profile()])
+        let backup = try await service.rebuild(with: document)
+        #expect(backup?.hasPrefix("ServerProfiles.unreadable-") == true)
+        let backupData = try Data(contentsOf: service.directory.appendingPathComponent(backup ?? ""))
+        #expect(String(decoding: backupData, as: UTF8.self) == "{broken")
+        #expect(try await service.load().document == document)
+    }
+
+    /// 실제 파일로: iCloud 파일이 비어 있으면 이 Mac의 목록으로 채우고, 손상되었으면 멈췄다가 다시 만들 수 있다.
+    @MainActor
+    @Test func appRecoversFromBlankAndUnreadableFiles() async throws {
+        let (service, root) = try makeService()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: service.directory, withIntermediateDirectories: true)
+        let url = service.directory.appendingPathComponent(ICloudDriveSyncService.fileName)
+        let store = InMemoryStore()
+        try store.save([profile()], to: .profiles)
+        try store.save(AppPreferences.syncEnabledForTests, to: .preferences)
+        let mac = AppState.live(store: store, aws: MockAWSDiscoveryService(accounts: [:], instances: []),
+                                connectionService: MockConnectionService(), syncService: service)
+
+        try Data().write(to: url)
+        await mac.syncNow()
+        guard case .synced = mac.syncStatus else { Issue.record("expected synced, got \(mac.syncStatus)"); return }
+        let afterBlank = try await service.load().document?.profiles.map(\.id)
+        #expect(afterBlank == [profile().id])
+
+        try Data("{broken".utf8).write(to: url)
+        await mac.syncNow()
+        #expect(mac.syncFileUnreadable)
+        #expect(String(decoding: try Data(contentsOf: url), as: UTF8.self) == "{broken")   // 자동으로 덮어쓰지 않는다
+
+        let backup = await mac.rebuildSyncFile()
+        #expect(backup != nil)
+        #expect(!mac.syncFileUnreadable)
+        guard case .synced = mac.syncStatus else { Issue.record("expected synced, got \(mac.syncStatus)"); return }
+        let afterRebuild = try await service.load().document?.profiles.map(\.id)
+        #expect(afterRebuild == [profile().id])
+    }
+
     /// 해석할 수 없거나 더 새로운 스키마의 파일은 덮어쓰지 않도록 오류로 알린다.
     @Test func corruptOrNewerFilesAreNotAccepted() async throws {
         let (service, root) = try makeService()
@@ -598,5 +662,10 @@ private actor RacingSyncService: SyncService {
         }
         guard self.document == expected else { throw SyncError.remoteChanged }
         self.document = document
+    }
+
+    func rebuild(with document: SyncedProfilesDocument) async throws -> String? {
+        self.document = document
+        return nil
     }
 }
