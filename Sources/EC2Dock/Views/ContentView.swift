@@ -18,6 +18,8 @@ struct ContentView: View {
     @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
     /// 넓게 보기를 끌 때 돌아갈 사이드바 상태 (사용자가 사이드바를 숨겨 둔 경우 유지한다)
     @ViewState private var visibilityBeforeFocus: NavigationSplitViewVisibility = .all
+    /// 서버 목록 너비 (이 Mac에 기억)
+    @AppStorage("serverListWidth") private var serverListWidth: Double = ServerListWidth.standard
 
     var body: some View {
         // 3칸 NavigationSplitView의 .detailOnly는 macOS 27에서 반영되지 않고 모든 칸을 펼친다
@@ -26,13 +28,19 @@ struct ContentView: View {
             SidebarView(selection: $sidebarSelection)
                 .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
-            HSplitView {
-                if !terminals.isFocusMode {
-                    serverList
-                        .frame(minWidth: 320, idealWidth: 380, maxWidth: 600, maxHeight: .infinity)
+            // 목록 너비는 고정하고 창을 넓히면 상세 화면만 넓어진다. 목록은 경계를 드래그해 직접 넓힌다.
+            GeometryReader { geometry in
+                let maxListWidth = max(ServerListWidth.minimum, min(ServerListWidth.maximum, geometry.size.width - 360))
+                let width = min(max(serverListWidth, ServerListWidth.minimum), maxListWidth)
+                HStack(spacing: 0) {
+                    if !terminals.isFocusMode {
+                        serverList
+                            .frame(width: width)
+                        ServerListResizeHandle(width: $serverListWidth, maximum: maxListWidth)
+                    }
+                    DetailArea(selectedServerIDs: selectedServerIDs)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                DetailArea(selectedServerIDs: selectedServerIDs)
-                    .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         // 목록에서 서버를 고르면 그 서버 정보를 보여준다. 열린 터미널 탭은 유지된다.
@@ -183,4 +191,45 @@ struct ContentView: View {
 private struct CollectionSyncKey: Equatable {
     let collections: [ServerCollection]
     let deleted: [CollectionTombstone]
+}
+
+/// 서버 목록 너비 기준
+enum ServerListWidth {
+    static let standard: Double = 300
+    static let minimum: Double = 260
+    static let maximum: Double = 600
+}
+
+/// 서버 목록과 상세 화면 사이 경계: 드래그로 목록 너비를 바꾸고, 두 번 누르면 기본 너비로 돌아간다.
+private struct ServerListResizeHandle: View {
+    @Binding var width: Double
+    let maximum: Double
+    @ViewState private var dragStartWidth: Double?
+
+    var body: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor))
+            .frame(width: 1)
+            .frame(maxHeight: .infinity)
+            .overlay {
+                Color.clear
+                    .frame(width: 8)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        inside ? NSCursor.resizeLeftRight.push() : NSCursor.pop()
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = dragStartWidth ?? min(width, maximum)
+                                if dragStartWidth == nil { dragStartWidth = start }
+                                width = min(max(start + value.translation.width, ServerListWidth.minimum), maximum)
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+                    .onTapGesture(count: 2) { width = ServerListWidth.standard }
+                    .help("드래그해 목록 너비 조절 · 두 번 누르면 기본 너비")
+            }
+            .zIndex(1)
+    }
 }
