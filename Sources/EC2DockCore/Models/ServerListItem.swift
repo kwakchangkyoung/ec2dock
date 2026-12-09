@@ -22,6 +22,8 @@ public enum ServerFilter: Hashable, Sendable {
     case development
     case manual
     case account(String)
+    /// 서버 모음 (`ServerCollection.id`)
+    case collection(String)
 
     public func includes(_ profile: ServerProfile) -> Bool {
         switch self {
@@ -30,6 +32,7 @@ public enum ServerFilter: Hashable, Sendable {
         case .production: profile.isProduction
         case .development: profile.isDevelopment
         case .manual: profile.isManual
+        case .collection(let id): profile.collectionIDs.contains(id)
         case .account(let accountID): !profile.isManual && profile.accountID == accountID
         }
     }

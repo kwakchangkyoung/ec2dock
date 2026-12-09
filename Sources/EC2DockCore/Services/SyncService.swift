@@ -7,29 +7,54 @@ public struct SyncedProfilesDocument: Codable, Equatable, Sendable {
     public var profiles: [ServerProfile]
     /// 삭제 기록. 목록에 없다는 것만으로는 삭제로 보지 않는다(읽기 실패·오래된 파일 버전과 구분할 수 없다).
     public var deletedProfiles: [ProfileTombstone]
+    /// 서버 모음 정의와 삭제 기록 (스키마 3부터)
+    public var collections: [ServerCollection]
+    public var deletedCollections: [CollectionTombstone]
 
+    /// `schemaVersion`을 지정하지 않으면 내용에 필요한 가장 낮은 버전을 쓴다.
+    /// 이전 버전 앱은 자기가 모르는 버전의 파일을 읽지 않고 동기화를 멈추므로(덮어쓰지 않음),
+    /// 새 기능을 쓰기 전까지는 낮은 버전을 유지해 이전 버전 앱과 계속 동기화되게 한다.
+    /// 1: 기본, 2: 직접 추가한 서버, 3: 서버 모음
     public init(schemaVersion: Int? = nil, profiles: [ServerProfile],
-                deletedProfiles: [ProfileTombstone] = []) {
+                deletedProfiles: [ProfileTombstone] = [],
+                collections: [ServerCollection] = [], deletedCollections: [CollectionTombstone] = []) {
         if let schemaVersion {
             self.schemaVersion = schemaVersion
         } else {
-            let hasManual = profiles.contains(where: \.isManual) || deletedProfiles.contains { $0.profile.isManual }
-            self.schemaVersion = hasManual ? 2 : 1
+            let allProfiles = profiles + deletedProfiles.map(\.profile)
+            let hasCollections = !collections.isEmpty || !deletedCollections.isEmpty
+                || allProfiles.contains { !$0.collectionIDs.isEmpty }
+            let hasManual = allProfiles.contains(where: \.isManual)
+            self.schemaVersion = hasCollections ? 3 : hasManual ? 2 : 1
         }
         self.profiles = profiles
         self.deletedProfiles = deletedProfiles
+        self.collections = collections
+        self.deletedCollections = deletedCollections
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, profiles, deletedProfiles
+        case schemaVersion, profiles, deletedProfiles, collections, deletedCollections
     }
 
-    /// 삭제 기록이 없던 이전 버전의 파일도 읽는다.
+    /// 삭제 기록이나 모음이 없던 이전 버전의 파일도 읽는다.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         profiles = try container.decode([ServerProfile].self, forKey: .profiles)
         deletedProfiles = try container.decodeIfPresent([ProfileTombstone].self, forKey: .deletedProfiles) ?? []
+        collections = try container.decodeIfPresent([ServerCollection].self, forKey: .collections) ?? []
+        deletedCollections = try container.decodeIfPresent([CollectionTombstone].self, forKey: .deletedCollections) ?? []
+    }
+
+    /// 모음이 없으면 키를 쓰지 않아, 스키마 1·2 파일은 이전 버전과 똑같은 내용이 된다.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(profiles, forKey: .profiles)
+        try container.encode(deletedProfiles, forKey: .deletedProfiles)
+        if !collections.isEmpty { try container.encode(collections, forKey: .collections) }
+        if !deletedCollections.isEmpty { try container.encode(deletedCollections, forKey: .deletedCollections) }
     }
 }
 

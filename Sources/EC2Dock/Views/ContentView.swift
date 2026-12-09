@@ -82,6 +82,13 @@ struct ContentView: View {
             guard !Task.isCancelled else { return }
             await state.syncNow()
         }
+        // 서버 모음을 만들거나 바꾸거나 지워도 같은 방식으로 동기화한다.
+        .task(id: CollectionSyncKey(collections: state.collections, deleted: state.deletedCollections)) {
+            guard state.preferences.iCloudSyncEnabled else { return }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await state.syncNow()
+        }
         // 다른 Mac의 변경을 받아오기 위해 주기적으로 확인한다.
         .task(id: state.preferences.iCloudSyncEnabled) {
             await state.refreshSyncAvailability()
@@ -146,3 +153,9 @@ struct ContentView: View {
     }
 }
 
+
+/// 서버 모음 변경을 감지하는 키
+private struct CollectionSyncKey: Equatable {
+    let collections: [ServerCollection]
+    let deleted: [CollectionTombstone]
+}

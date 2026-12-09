@@ -58,8 +58,8 @@ struct SyncConflictView: View {
                 ForEach(conflict.differences, id: \.label) { difference in
                     GridRow {
                         Text(difference.label)
-                        Text(difference.local).fontWeight(.medium)
-                        Text(difference.remote).fontWeight(.medium)
+                        Text(displayValue(difference.local, label: difference.label)).fontWeight(.medium)
+                        Text(displayValue(difference.remote, label: difference.label)).fontWeight(.medium)
                     }
                 }
                 GridRow {
@@ -77,6 +77,15 @@ struct SyncConflictView: View {
             .disabled(isResolving)
         }
         .padding(.vertical, 6)
+    }
+
+    /// 모음 항목은 ID 대신 이름으로 보여준다.
+    private func displayValue(_ value: String, label: String) -> String {
+        guard label == SyncConflict.collectionLabel else { return value }
+        let names = value.split(separator: ",").map { id in
+            state.collections.first { $0.id == id }?.name ?? "삭제된 모음"
+        }
+        return names.isEmpty ? "-" : names.joined(separator: ", ")
     }
 
     private func resolve(_ conflict: SyncConflict, _ resolution: AppState.SyncResolution) {

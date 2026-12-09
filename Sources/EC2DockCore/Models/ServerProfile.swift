@@ -23,7 +23,7 @@ public enum ServerSource: String, Codable, CaseIterable, Sendable {
 
 /// iCloud 동기화 대상인 사용자 설정. 비밀 값이나 기기별 경로를 넣지 않는다.
 public struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
 
     /// 안정적인 식별자: AWS는 `accountID:region:instanceID`, 수동 추가 서버는 `manual:<uuid>`
     public var id: String {
@@ -52,6 +52,9 @@ public struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
     public var sshUsername: String
     public var sshPort: Int
     public var bastionProfileID: String?
+    /// 이 서버가 속한 서버 모음(`ServerCollection.id`). 여러 모음에 속할 수 있다.
+    /// 삭제된 모음의 ID가 남아 있을 수 있으므로 표시할 때는 존재하는 모음만 쓴다.
+    public var collectionIDs: [String] = []
 
     public var createdAt: Date
     public var updatedAt: Date
@@ -113,7 +116,7 @@ public struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
         case source, host
         case accountID, accountAlias, region, instanceID
         case displayName, environment, groupName, isFavorite
-        case connectionType, sshUsername, sshPort, bastionProfileID
+        case connectionType, sshUsername, sshPort, bastionProfileID, collectionIDs
         case createdAt, updatedAt, schemaVersion
     }
 
@@ -133,6 +136,7 @@ public struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
         self.sshUsername = try container.decodeIfPresent(String.self, forKey: .sshUsername) ?? "ec2-user"
         self.sshPort = try container.decodeIfPresent(Int.self, forKey: .sshPort) ?? 22
         self.bastionProfileID = try container.decodeIfPresent(String.self, forKey: .bastionProfileID)
+        self.collectionIDs = try container.decodeIfPresent([String].self, forKey: .collectionIDs) ?? []
         self.createdAt = try container.decode(Date.self, forKey: .createdAt)
         self.updatedAt = try container.decode(Date.self, forKey: .updatedAt)
         self.schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
@@ -154,6 +158,10 @@ public struct ServerProfile: Codable, Identifiable, Equatable, Sendable {
         try container.encode(sshUsername, forKey: .sshUsername)
         try container.encode(sshPort, forKey: .sshPort)
         try container.encodeIfPresent(bastionProfileID, forKey: .bastionProfileID)
+        // 모음이 없으면 쓰지 않아, 이전 버전 앱과 주고받는 파일 내용이 그대로 유지된다.
+        if !collectionIDs.isEmpty {
+            try container.encode(collectionIDs, forKey: .collectionIDs)
+        }
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(updatedAt, forKey: .updatedAt)
         try container.encode(schemaVersion, forKey: .schemaVersion)

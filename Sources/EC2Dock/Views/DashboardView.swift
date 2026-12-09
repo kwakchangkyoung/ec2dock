@@ -10,6 +10,8 @@ struct DashboardView: View {
     @Binding var stateFilter: InstanceStateFilter
     @Binding var selection: String?
     @ViewState private var pendingDeleteID: String?
+    /// 새 모음을 만든 뒤 넣을 서버들 (서버 우클릭 > 모음 > 새 모음…)
+    @ViewState private var newCollectionMembers: [String]?
     /// 시작 안내 화면에서 연다. 로그인 중 서버가 생겨 안내 화면이 사라져도 시트가 닫히지 않도록 목록 화면이 띄운다.
     @ViewState private var showsAddAccount = false
     /// 닫은 조회 실패 배너. 다음 새로고침에서 다시 실패하면 다시 보여준다.
@@ -82,6 +84,9 @@ struct DashboardView: View {
             Text("'\(name)' 프로필을 삭제합니다. 이 Mac의 캐시와 접속 설정이 제거되며, iCloud 동기화가 켜져 있으면 다른 Mac에서도 삭제됩니다. 새로고침해도 다시 추가되지 않으며, 설정 > 일반에서 복원할 수 있습니다.")
         }
         .sheet(isPresented: $showsAddAccount) { AddAWSAccountView() }
+        .sheet(isPresented: Binding(get: { newCollectionMembers != nil }, set: { if !$0 { newCollectionMembers = nil } })) {
+            CollectionEditorView(editing: nil, addingProfileIDs: newCollectionMembers ?? [])
+        }
     }
 
     private func rows(_ items: [ServerListItem], density: ServerListDensity) -> some View {
@@ -136,6 +141,7 @@ struct DashboardView: View {
         Button(item.profile.isFavorite ? "즐겨찾기 해제" : "즐겨찾기 추가") {
             state.toggleFavorite(id: id)
         }
+        CollectionMembershipMenu(profileIDs: [id]) { newCollectionMembers = [id] }
         Button("서버 프로필 삭제…", role: .destructive) {
             pendingDeleteID = id
         }
@@ -163,6 +169,7 @@ struct DashboardView: View {
         case .development: "개발 서버"
         case .manual: "직접 추가한 서버"
         case .account(let accountID): state.accounts.first { $0.accountID == accountID }?.alias ?? accountID
+        case .collection(let id): state.collections.first { $0.id == id }?.name ?? "서버 모음"
         }
     }
 }

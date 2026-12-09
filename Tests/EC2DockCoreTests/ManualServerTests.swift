@@ -522,15 +522,16 @@ struct ManualServerTests {
         #expect(decodedV2.profiles[0].isManual)
         #expect(decodedV2.profiles[0].host == "192.168.1.10")
 
-        // 미래 버전(v3)은 newerSchema 오류 발생
-        let v3JSON = """
+        // 미래 버전(지금 앱이 아는 버전보다 높음)은 newerSchema 오류 발생
+        let future = ServerProfile.currentSchemaVersion + 1
+        let futureJSON = """
         {
-          "schemaVersion" : 3,
+          "schemaVersion" : \(future),
           "profiles" : []
         }
         """
-        #expect(throws: SyncError.newerSchema(3)) {
-            try ICloudDriveSyncService.decode(Data(v3JSON.utf8))
+        #expect(throws: SyncError.newerSchema(future)) {
+            try ICloudDriveSyncService.decode(Data(futureJSON.utf8))
         }
     }
 
