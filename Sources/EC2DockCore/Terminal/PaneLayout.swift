@@ -137,4 +137,34 @@ public enum TerminalTabNavigation {
         guard tabs.indices.contains(number - 1) else { return nil }
         return .some(tabs[number - 1])
     }
+
+    /// 탭 우클릭 메뉴로 한 번에 닫을 범위
+    public enum CloseScope: Sendable {
+        /// 이 탭을 뺀 나머지
+        case others
+        /// 이 탭 오른쪽의 탭들
+        case right
+        /// 모든 탭
+        case all
+    }
+
+    /// `tab`을 기준으로 `scope`에 드는 탭들 (탭 순서대로). 기준 탭이 없으면 빈 배열.
+    public static func tabs(_ scope: CloseScope, from tab: UUID, in tabs: [UUID]) -> [UUID] {
+        guard let index = tabs.firstIndex(of: tab) else { return [] }
+        switch scope {
+        case .others: return tabs.filter { $0 != tab }
+        case .right: return Array(tabs[(index + 1)...])
+        case .all: return tabs
+        }
+    }
+
+    /// 드래그한 탭을 `target` 자리로 옮긴 순서. 오른쪽으로 끌면 target 뒤, 왼쪽으로 끌면 target 앞에 놓인다.
+    /// 둘 중 하나라도 없거나 같으면 그대로 돌려준다.
+    public static func moving(_ tab: UUID, to target: UUID, in tabs: [UUID]) -> [UUID] {
+        guard tab != target, let from = tabs.firstIndex(of: tab), let to = tabs.firstIndex(of: target) else { return tabs }
+        var result = tabs
+        result.remove(at: from)
+        result.insert(tab, at: to)
+        return result
+    }
 }
