@@ -296,6 +296,29 @@ final class TerminalSessionStore {
         removeTab(at: index)
     }
 
+    /// 여러 탭을 한 번에 닫는다 (탭 우클릭 > 다른 탭/오른쪽 탭/모든 탭 닫기).
+    func closeTabs(ids: [UUID]) {
+        for id in ids { closeTab(id: id) }
+    }
+
+    /// 탭 안에 연결 중인 터미널이나 진행 중인 파일 전송이 있는지 (닫기 전 확인에 사용)
+    func isTabBusy(_ tab: TerminalTabLayout) -> Bool {
+        tab.root.paneIDs.contains { controllers[$0]?.isRunning == true || fileBrowsers[$0]?.hasActiveTransfers == true }
+    }
+
+    /// 연결이 모두 끝난 탭 (진행 중인 파일 전송이 없는 파일 탭은 넣지 않는다: 파일 탭은 끊긴 상태가 없다)
+    var disconnectedTabIDs: [UUID] {
+        tabs.filter { $0.kind == .terminal && !isTabBusy($0) }.map(\.id)
+    }
+
+    /// 탭 막대에서 드래그한 탭을 `target` 탭 자리로 옮긴다.
+    func moveTab(id: UUID, to target: UUID) {
+        let order = TerminalTabNavigation.moving(id, to: target, in: tabs.map(\.id))
+        guard order != tabs.map(\.id) else { return }
+        let byID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        tabs = order.compactMap { byID[$0] }
+    }
+
     /// 닫은 탭이 보이던 탭이면 이웃 탭(없으면 "서버 정보")으로 옮긴다.
     private func removeTab(at index: Int) {
         let removed = tabs.remove(at: index)

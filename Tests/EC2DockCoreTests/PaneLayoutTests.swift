@@ -109,6 +109,25 @@ struct TerminalTabNavigationTests {
         #expect(TerminalTabNavigation.tab(number: 0, tabs: tabs) == .some(nil))   // 서버 정보
         #expect(TerminalTabNavigation.tab(number: 3, tabs: tabs) == nil)          // 없는 번호는 이동 안 함
     }
+
+    @Test func closeScopes() {
+        let tabs = [t1, t2, t3]
+        #expect(TerminalTabNavigation.tabs(.others, from: t2, in: tabs) == [t1, t3])
+        #expect(TerminalTabNavigation.tabs(.right, from: t1, in: tabs) == [t2, t3])
+        #expect(TerminalTabNavigation.tabs(.right, from: t3, in: tabs) == [])
+        #expect(TerminalTabNavigation.tabs(.all, from: t2, in: tabs) == tabs)
+        #expect(TerminalTabNavigation.tabs(.all, from: UUID(), in: tabs) == [])   // 이미 닫힌 탭
+    }
+
+    /// 드래그한 탭은 놓은 탭 자리로 가고, 그 사이 탭들이 한 칸씩 밀린다.
+    @Test func movingTabs() {
+        let tabs = [t1, t2, t3]
+        #expect(TerminalTabNavigation.moving(t1, to: t3, in: tabs) == [t2, t3, t1])
+        #expect(TerminalTabNavigation.moving(t3, to: t1, in: tabs) == [t3, t1, t2])
+        #expect(TerminalTabNavigation.moving(t1, to: t2, in: tabs) == [t2, t1, t3])
+        #expect(TerminalTabNavigation.moving(t2, to: t2, in: tabs) == tabs)
+        #expect(TerminalTabNavigation.moving(UUID(), to: t2, in: tabs) == tabs)
+    }
 }
 
 @Suite("TerminalKeyMapping")

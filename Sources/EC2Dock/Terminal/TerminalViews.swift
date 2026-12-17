@@ -48,6 +48,13 @@ private struct SessionTabBar: View {
     @Environment(TerminalSessionStore.self) private var terminals
     @Environment(ConnectionCoordinator.self) private var connections
     @ViewState private var pendingCloseTab: TerminalTabLayout?
+    /// 한 번에 닫으려는 탭들 (연결 중인 탭이 섞여 있어 확인을 기다리는 중)
+    @ViewState private var pendingCloseTabIDs: [UUID]?
+    /// 탭 막대에서 끌고 있는 탭
+    @ViewState private var draggingTabID: UUID?
+    /// 탭마다 탭 막대 안의 위치 (끌어서 옮길 자리를 찾는 데 쓴다)
+    @ViewState private var tabFrames: [UUID: CGRect] = [:]
+    private static let tabSpace = "sessionTabBar"
 
     var body: some View {
         HStack(spacing: 0) {
@@ -66,17 +73,24 @@ private struct SessionTabBar: View {
                         } label: {
                             SessionTabLabel(tab: tab, number: index + 1)
                         } onClose: {
-                            let running = tab.root.paneIDs.contains {
-                                terminals.controller(id: $0)?.isRunning == true || terminals.fileBrowser(id: $0)?.hasActiveTransfers == true
-                            }
-                            if running {
+                            if terminals.isTabBusy(tab) {
                                 pendingCloseTab = tab
                             } else {
                                 terminals.closeTab(id: tab.id)
                             }
                         }
+                        .contextMenu { closeMenu(for: tab) }
+                        .opacity(draggingTabID == tab.id ? 0.6 : 1)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.tabSpace)) } action: { tabFrames[tab.id] = $0 }
+                        // 끌어서 순서 바꾸기: 다른 탭의 가운데를 넘으면 그 자리로 옮긴다.
+                        .gesture(
+                            DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.tabSpace))
+                                .onChanged { drag(tab.id, to: $0.location.x) }
+                                .onEnded { _ in draggingTabID = nil }
+                        )
                     }
                 }
+                .coordinateSpace(.named(Self.tabSpace))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
             }
@@ -142,6 +156,63 @@ private struct SessionTabBar: View {
                 Text("이 탭의 터미널 \(tab.root.paneIDs.count)개의 연결이 모두 종료됩니다.")
             }
         }
+        .alert(
+            "탭 \(pendingCloseTabIDs?.count ?? 0)개를 닫을까요?",
+            isPresented: Binding(get: { pendingCloseTabIDs != nil }, set: { if !$0 { pendingCloseTabIDs = nil } }),
+            presenting: pendingCloseTabIDs
+        ) { ids in
+            Button("닫기", role: .destructive) { terminals.closeTabs(ids: ids) }
+            Button("취소", role: .cancel) {}
+        } message: { ids in
+            Text("연결 중이거나 파일을 전송 중인 탭 \(busyTabCount(ids))개의 연결이 모두 종료됩니다.")
+        }
+    }
+
+    /// 탭 우클릭 메뉴: 이 탭 / 여러 탭 닫기
+    @ViewBuilder
+    private func closeMenu(for tab: TerminalTabLayout) -> some View {
+        let order = terminals.tabs.map(\.id)
+        let others = TerminalTabNavigation.tabs(.others, from: tab.id, in: order)
+        let right = TerminalTabNavigation.tabs(.right, from: tab.id, in: order)
+        let disconnected = terminals.disconnectedTabIDs
+        Button("탭 닫기") { requestClose([tab.id]) }
+        Divider()
+        Button("다른 탭 모두 닫기") { requestClose(others) }
+            .disabled(others.isEmpty)
+        Button("오른쪽 탭 모두 닫기") { requestClose(right) }
+            .disabled(right.isEmpty)
+        Button(disconnected.isEmpty ? "연결 끊긴 탭 닫기" : "연결 끊긴 탭 닫기 (\(disconnected.count)개)") { requestClose(disconnected) }
+            .disabled(disconnected.isEmpty)
+        Divider()
+        Button("모든 탭 닫기") { requestClose(order) }
+    }
+
+    /// 끌고 있는 탭을 포인터 아래 탭 자리로 옮긴다. 그 탭의 가운데를 넘었을 때만 옮겨,
+    /// 폭이 다른 탭과 자리를 바꾼 직후 다시 되돌아가며 떨리지 않게 한다.
+    private func drag(_ id: UUID, to x: CGFloat) {
+        draggingTabID = id
+        let order = terminals.tabs.map(\.id)
+        guard let from = order.firstIndex(of: id),
+              let target = order.first(where: { $0 != id && tabFrames[$0].map { $0.minX <= x && x <= $0.maxX } == true }),
+              let to = order.firstIndex(of: target), let frame = tabFrames[target] else { return }
+        guard to > from ? x > frame.midX : x < frame.midX else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            terminals.moveTab(id: id, to: target)
+        }
+    }
+
+    /// 연결 중인 탭이 섞여 있으면 한 번 확인하고, 아니면 바로 닫는다.
+    private func requestClose(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        if busyTabCount(ids) > 0 {
+            pendingCloseTabIDs = ids
+        } else {
+            terminals.closeTabs(ids: ids)
+        }
+    }
+
+    private func busyTabCount(_ ids: [UUID]) -> Int {
+        terminals.tabs.filter { ids.contains($0.id) && terminals.isTabBusy($0) }.count
     }
 }
 
@@ -222,15 +293,17 @@ private struct TabButton<Content: View>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Button(action: action) {
-                label()
-                    .font(.callout)
-                    .padding(.leading, 8)
-                    .padding(.trailing, onClose == nil ? 8 : 0)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            // Button 대신 탭 제스처: Button은 마우스를 붙잡아 탭을 끌어 옮길 수 없다.
+            label()
+                .font(.callout)
+                .padding(.leading, 8)
+                .padding(.trailing, onClose == nil ? 8 : 0)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: action)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { action() }
 
             if let onClose {
                 Button(action: onClose) {
